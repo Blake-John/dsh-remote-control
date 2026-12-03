@@ -36,6 +36,17 @@ git push origin main --tags   # 推送标签即触发发布
 
 OIDC 路径要求 npm CLI **11.5.1 或更高**；工作流在无 `NPM_TOKEN` 时会自动升级 npm。使用前仍需在 npm 包设置里把本仓库配为 Trusted Publisher（owner `Blake-John`、repo `dsh-remote-control`、workflow `publish.yml`）。
 
+## 本地手动发布
+
+如果不想走 GitHub Actions，也可以在本机直接发：
+
+```bash
+npm login --registry=https://registry.npmjs.org
+npm publish --access public
+```
+
+`prepublishOnly` 会先跑 `npm run check`（清单 + 82 条测试），失败不会上传。若本机 npm 缓存目录不可写，加 `--cache=/tmp/npm-cache`。本地发布不带 `--provenance`，需要 provenance 时仍应走上面的标签/工作流路径。
+
 ## 发布前必须成立的三件事
 
 1. **包名**：`package.json` 的 `name` 必须同时出现在 `cordis.patch.yml` 的行名与 `client.js` 的模块 id 里，否则装出来的插件永远不加载——`scripts/check-manifest.mjs` 会挡住；
