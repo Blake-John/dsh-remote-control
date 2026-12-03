@@ -11,9 +11,9 @@ permissions:
   contents: read
   id-token: write   # npm provenance（可信发布）需要
 
-# 同一个 ref 不并发发布，避免手动重跑与标签推送撞车。
+# 所有发布串行化：标签推送和手动 dispatch 不能同时抢同一个版本。
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish
   cancel-in-progress: false
 
 jobs:
@@ -26,11 +26,17 @@ jobs:
       HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+
+      - name: 升级 npm（OIDC 可信发布需要 11.5+）
+        if: env.HAS_TOKEN != 'true'
+        run: npm install --global 'npm@^11.5.1'
 
       - name: 环境自检
         run: |
@@ -38,7 +44,23 @@ jobs:
           npm -v
 
       - name: 标签与版本一致
-        run: node scripts/check-manifest.mjs --tag "$GITHUB_REF_NAME"
+        # 标签推送必须与 package.json 完全一致；手动 dispatch 可能从 main
+        # 触发，此时没有标签可对，只校验清单本身。
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            node scripts/check-manifest.mjs --tag "$GITHUB_REF_NAME"
+          else
+            expected="v$(node -p "require('./package.json').version")"
+            if ! git rev-parse -q --verify "refs/tags/$expected" >/dev/null; then
+              echo "::error::tag $expected does not exist; push the tag first"
+              exit 1
+            fi
+            if [ "$(git rev-list -n 1 "$expected")" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::tag $expected does not point at HEAD; check out the release commit"
+              exit 1
+            fi
+            node scripts/check-manifest.mjs
+          fi
 
       - name: 可发布性
         # private / @local 作用域 / publishConfig 都挡在这里，并给出可读原因。

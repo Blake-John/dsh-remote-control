@@ -17,6 +17,8 @@ git push origin main --tags   # 推送标签即触发发布
 
 版本不一致会在第一步就失败（`check-manifest --tag`），不会带着错版本发出去。
 
+也可以在 Actions 页面手动运行 `publish`：从 `main` 触发时会要求 `v<package.json version>` 标签存在且指向当前 `HEAD`，否则直接报错；从标签触发时强制标签与版本一致。所有发布共用 `publish` 并发组，标签推送和手动重跑不会同时抢同一个版本。
+
 ## 认证：两种路径，二选一
 
 **A. NPM_TOKEN（最省事）**
@@ -31,6 +33,8 @@ git push origin main --tags   # 推送标签即触发发布
 3. 仓库里**不要**配 `NPM_TOKEN`，工作流会自动走 OIDC + provenance。
 
 两条路径都带 `--provenance`（构建来源可验证）。同一版本重复推送标签会被"已发布则跳过"挡住，重跑安全。
+
+OIDC 路径要求 npm CLI **11.5.1 或更高**；工作流在无 `NPM_TOKEN` 时会自动升级 npm。使用前仍需在 npm 包设置里把本仓库配为 Trusted Publisher（owner `Blake-John`、repo `dsh-remote-control`、workflow `publish.yml`）。
 
 ## 发布前必须成立的三件事
 
