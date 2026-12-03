@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { listAddresses, parseCidr } from './lib/addresses.js'
+import { parseAuthority } from './lib/authority.js'
 import { Diagnostics } from './lib/diagnostics.js'
 import { Gate, respond } from './lib/gate.js'
 import { EntryListener } from './lib/listener.js'
@@ -56,6 +57,19 @@ const RPC_CHANNEL = '/remoteControl'
 
 /** Shortest accepted permanent password. */
 const MIN_PASSWORD_LENGTH = 8
+
+/**
+ * Client packages omitted from pages served through the remote entry unless
+ * the row overrides the list. The Shorekeeper theme ships a multi-megabyte
+ * startup film and a full-screen background; it is a desktop decoration and
+ * only costs transfer time on a phone. The HMR client is omitted with it
+ * because its `pluginEvents` baseline re-applies the Host's complete graph
+ * after boot, which would put the theme back into the page.
+ */
+const DEFAULT_OMIT_CLIENT_PLUGINS = [
+  '@local/dsh-shorekeeper-startup',
+  '@deepseek-ai/dsh-client-hmr',
+]
 
 /** Gate copy, chosen by config. */
 const GATE_COPY = {
@@ -134,6 +148,11 @@ export function normalizeConfig(raw) {
   const config = raw !== null && typeof raw === 'object' ? raw : {}
   const invite = config.invite !== null && typeof config.invite === 'object' ? config.invite : {}
   const mobile = config.mobile !== null && typeof config.mobile === 'object' ? config.mobile : {}
+  const omitClientPlugins = Array.isArray(config.omitClientPlugins)
+    ? config.omitClientPlugins
+      .filter(item => typeof item === 'string' && item.trim() !== '')
+      .map(item => item.trim())
+    : [...DEFAULT_OMIT_CLIENT_PLUGINS]
   return {
     statePath: typeof config.statePath === 'string' && config.statePath.trim() !== '' ? config.statePath.trim() : undefined,
     diagnosticsPath: typeof config.diagnosticsPath === 'string' && config.diagnosticsPath.trim() !== '' ? config.diagnosticsPath.trim() : undefined,
@@ -148,6 +167,7 @@ export function normalizeConfig(raw) {
       maxActive: clampInt(invite.maxActive, 5, 1, 20),
     },
     mobile: { stylesheet: mobile.stylesheet !== false },
+    omitClientPlugins,
   }
 }
 
@@ -348,7 +368,7 @@ export function createRemoteControl({ ctx, config, webServer, connection }) {
   const listener = new EntryListener({
     state,
     gate,
-    proxy: new Proxy({ facts, credential, logger }),
+    proxy: new Proxy({ facts, credential, logger, omitClientPlugins: config.omitClientPlugins }),
     tunnel: new Tunnel({ facts, credential, logger, gate, diagnostics }),
     logger,
     copy,
@@ -388,6 +408,7 @@ export function createRemoteControl({ ctx, config, webServer, connection }) {
       invites: state.invites.map(entry => ({ expiresAt: entry.expiresAt })),
       invite: { ttlMinutes: config.invite.ttlMinutes, length: config.invite.length, maxActive: config.invite.maxActive },
       mobile: config.mobile,
+      omitClientPlugins: [...config.omitClientPlugins],
       sessionDays: config.sessionDays,
       limits: { minPasswordLength: MIN_PASSWORD_LENGTH },
       statePath,
@@ -405,6 +426,23 @@ export function createRemoteControl({ ctx, config, webServer, connection }) {
       }
     }
     return { ok: true, value: entries }
+  }
+
+  /** Validate and normalize public host names for the entry allow set. */
+  const parsePublicHosts = (value) => {
+    if (value === undefined) return { ok: true, value: state.listener.publicHosts ?? [] }
+    if (!Array.isArray(value)) return { ok: false, message: 'The public host list must be an array.' }
+    const hosts = []
+    for (const item of value) {
+      if (typeof item !== 'string' || item.trim() === '') continue
+      const parsed = parseAuthority(item.trim())
+      if (parsed === undefined) {
+        return { ok: false, message: `"${item}" is not a host name or host:port authority.` }
+      }
+      if (!hosts.includes(parsed.authority)) hosts.push(parsed.authority)
+    }
+    if (hosts.length > 10) return { ok: false, message: 'Use at most 10 public host names.' }
+    return { ok: true, value: hosts }
   }
 
   /** One RPC method, returning the Connection envelope. */
@@ -426,11 +464,14 @@ export function createRemoteControl({ ctx, config, webServer, connection }) {
             ? { ok: true, value: state.listener.allowFrom }
             : parseAllowFrom(args.allowFrom)
           if (!allow.ok) return fail('invalid-allow-from', allow.message)
+          const publicHosts = parsePublicHosts(args.publicHosts)
+          if (!publicHosts.ok) return fail('invalid-public-host', publicHosts.message)
           const result = await listener.apply({
             enabled: args.enabled === undefined ? state.listener.enabled : args.enabled === true,
             host: typeof args.host === 'string' ? args.host : state.listener.host,
             port: args.port === undefined ? state.listener.port : Number(args.port),
             allowFrom: allow.value,
+            publicHosts: publicHosts.value,
           })
           if (!result.ok) return fail(result.code ?? 'bind-failed', result.message ?? 'The entry listener could not start.')
           return { ok: true, value: status() }
@@ -644,8 +685,21 @@ export function createRemoteControl({ ctx, config, webServer, connection }) {
   async function collectClientErrors(request, response) {
     // A proxied page request carries the entry session; a direct loopback hit
     // carries the Harness cookie instead. Both name a reader we already trust.
-    const trusted = gate.authenticate(request) !== undefined
-      || (() => { try { return connection.admit({ headers: request.headers }) !== undefined } catch { return false } })()
+    // `admit()` answers `{ peer }` or `{ rejection }` — a rejection is still a
+    // defined object, so only a peer counts as trust.
+    const admission = (() => {
+      try {
+        return connection.admit({
+          headers: request.headers,
+          method: request.method,
+          url: request.url,
+          socket: request.socket,
+        })
+      } catch {
+        return undefined
+      }
+    })()
+    const trusted = gate.authenticate(request) !== undefined || admission?.peer !== undefined
     if (!trusted) {
       respond(response, 401, { 'content-type': 'text/plain; charset=utf-8' }, 'unauthorized')
       return

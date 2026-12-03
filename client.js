@@ -37,6 +37,8 @@ window.__ModuleLoader__.load({
       portLabel: '端口',
       allowLabel: '来源白名单（可选，逗号分隔 CIDR）',
       allowHint: '留空表示不限制来源；例如只允许 tailnet：100.64.0.0/10',
+      publicHostsLabel: '对外域名（可选）',
+      publicHostsHint: '只有通过反向代理或 MagicDNS 名称访问入口时才需要；逗号分隔，精确匹配。不带端口时会同时接受入口端口和默认 80 端口；留空则只接受监听地址。',
       enableLabel: '开启入口',
       apply: '应用',
       applying: '应用中…',
@@ -118,6 +120,8 @@ window.__ModuleLoader__.load({
       portLabel: 'Port',
       allowLabel: 'Source allow list (optional, comma-separated CIDR)',
       allowHint: 'Empty means no restriction; for example 100.64.0.0/10 to allow the tailnet only.',
+      publicHostsLabel: 'Public host names (optional)',
+      publicHostsHint: 'Only needed when a reverse proxy or MagicDNS name reaches this entry; comma-separated, exact names. A name without a port accepts both the entry port and default port 80; empty accepts only the listen address.',
       enableLabel: 'Enable the entry',
       apply: 'Apply',
       applying: 'Applying…',
@@ -275,7 +279,7 @@ window.__ModuleLoader__.load({
      * The editable entry form for one status document. Kept as a pure function
      * so every reload (and every successful action) rebuilds it the same way.
      * @param {object} status - the `status` RPC value.
-     * @returns {{enabled: boolean, host: string, port: string, allowFrom: string}}
+     * @returns {{enabled: boolean, host: string, port: string, allowFrom: string, publicHosts: string}}
      */
     function formFromStatus(status) {
       return {
@@ -285,6 +289,7 @@ window.__ModuleLoader__.load({
           : status.listener.host,
         port: String(status.listener.port),
         allowFrom: status.listener.allowFrom.join(', '),
+        publicHosts: (status.listener.publicHosts ?? []).join(', '),
       }
     }
 
@@ -381,6 +386,7 @@ window.__ModuleLoader__.load({
           host: form.host,
           port: Number(form.port),
           allowFrom: form.allowFrom.split(',').map(part => part.trim()).filter(part => part !== ''),
+          publicHosts: form.publicHosts.split(',').map(part => part.trim()).filter(part => part !== ''),
         }, () => setNotice(t('applied')))
       }
 
@@ -480,6 +486,15 @@ window.__ModuleLoader__.load({
             onChange: (event) => setForm({ ...form, allowFrom: event.target.value }),
           }),
           h('p', { style: S.muted }, t('allowHint')),
+          h('label', { style: S.label }, t('publicHostsLabel')),
+          h('input', {
+            style: S.input,
+            type: 'text',
+            value: form.publicHosts,
+            placeholder: 'phone.example.ts.net',
+            onChange: (event) => setForm({ ...form, publicHosts: event.target.value }),
+          }),
+          h('p', { style: S.muted }, t('publicHostsHint')),
           h('div', { style: S.row },
             h('button', { type: 'button', style: S.primary, disabled: busy || bindable.length === 0, onClick: applyEntry },
               busy ? t('applying') : t('apply')))),

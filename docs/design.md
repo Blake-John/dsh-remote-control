@@ -141,6 +141,26 @@ DSH 桌面版是 Electron 外壳 + 同一个 Harness 运行时：`apps/desktop-h
 
 **教训**：`admit()` 抛出的异常会被误报成"未授权"，与"凭据无效"无法区分。因此 RPC 处理函数现在把判定依据（Host、Origin、`sec-fetch-site`、**Cookie 名称**、结果）写进 `~/.dsh/remote-control/sockets.log`——凭据本身从不落盘。正是这条记录把排查从"猜凭据"直接指向了真正的那一行。
 
+### D17. 远程页面过滤主题插件
+
+主题插件是纯客户端插件，Host 侧 `index.js` 为空，全部资源内嵌在约 2.9 MB 的 `client.js` 里；远程入口如果原样转发，手机每次启动都要把整段主题代码和启动影片一起下载并执行。过滤放在代理层，因为 Host 只合成一份客户端图，改 Host 图会影响桌面端。
+
+1. **HTML**：解析 `globalThis["__DSH_BOOT__"]`，从 `entries` 删掉 `omitClientPlugins` 中的包，同时清掉其余行的 `inject`/`external` 引用；批次描述里的同 id 也删掉，空批次连同 `<script src>` / `<link rel=preload>` 一起移除。
+2. **组合脚本**：启动 batch 是一个把所有包拼接起来的 `client.js`（本机实测约 15 MB），只删图里的行仍会把主题代码发出去。代理在 `text/javascript` 的 `/plugins/??` 响应里按 `window.__ModuleLoader__.load({ id: ... })` 边界切段，删掉目标包的注册段，再按原样拼回其余段；HTML 与 combo 的 `accept-encoding` 都请求 `identity`，避免在压缩流上做文本替换。
+3. **HMR**：`@deepseek-ai/dsh-client-hmr` 必须一起排除。它启动后立即订阅 `pluginEvents/follow`，收到的 baseline 是 Host 的完整图，`ClientEntries.sync()` 会把主题重新加回来；去掉 HMR 客户端后远程页没有这条回填路径。
+
+代价与边界：代理会为 HTML 缓冲最多 2 MB、为 combo 缓冲最多 32 MB；combo 的 source map 行号会因删段而偏移（仅影响调试）。配置 `omitClientPlugins: []` 可完全关闭。
+
+### D18. 入口监听器的 Host / Origin 校验
+
+入口是浏览器直接访问的第二条监听，不能借用 Harness 的 `connection` fence；而 `Origin` 与 `Host` 都来自请求头，拿它们互相比对只是"两个攻击者可控值相等"，挡不住 DNS rebinding。D18 因此建立一份**服务端计算的精确 Host 集合**：监听地址本身、回环绑定时本机别名（`localhost` / `127.0.0.1` / `[::1]`），以及用户显式填写的「对外域名」。`lib/authority.js` 负责解析与规范化（大小写、末尾点、IPv6 方括号、默认端口、拒绝 userinfo/路径/逗号/空白），集合里没有任何通配符。
+
+请求进入 `EntryListener.handle()` 的顺序固定为 Host → Origin → `allowFrom` → 登录门 → 代理；`handleUpgrade()` 在认证前执行同一组检查，失败写裸 403。Host 不匹配时连登录页也不返回，避免把密码框交给一个 DNS rebinding 页面；Origin 存在时必须与 `http://` + 允许集合完全相等，`Origin: null` 拒绝，非浏览器客户端不带 Origin 仍允许。登录 POST 另外拒绝 `Sec-Fetch-Site: cross-site`。登录页和消息页统一带 `X-Frame-Options: DENY` 与 `frame-ancestors 'none'`，防止真实页面被 iframe 嵌套。反向代理场景必须保留原始 `Host`，并显式把代理域名加入「对外域名」；插件不读取 `X-Forwarded-Host`，避免把任意请求头当成信任来源。
+
+不带端口的「对外域名」同时接受入口端口和默认 80 端口，方便反向代理保留裸 Host；带端口的条目只按该端口匹配。
+
+代价：多一个 100 余行的纯函数模块；状态文件 `listener` 增加 `publicHosts: string[]`，仍是 `version: 2`，旧状态按空数组读取，不需要迁移。
+
 ## 兼容与失效
 
 只读上游公开面：`webServer.{host,port,protocol,getOrigin,register}`, `webserver/index-inject`, `webserver/entry-url`, `connection.{admit,authentication,rpc.handle}`, 客户端 `connection.{rpc,state,reconnect}`、`slots`、`locale`。

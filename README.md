@@ -18,13 +18,14 @@
 
 Harness 本体只有一条认证路径：启动令牌 → 签发的 `dsh-auth-*` Cookie。它**没有密码这个概念**，而 `/api` 与 WebSocket 升级都只认那个 Cookie。要在不改 Harness 的前提下加"永久密码"，就必须有一个"请求到达 Harness 之前"的地方来校验——那就是本插件的入口监听器，它接请求、验密码、再转发给回环上的 Harness。这个角色就是反向代理。
 
-关键设计：**Harness 的凭据由服务端代持**。插件启动时用公开 API 换一次 Harness Cookie 存在内存里（`ctx.connection.authenticatedUrl()`），转发时注入、并把 Harness 返回的 `Set-Cookie` 全部丢弃。手机永远拿不到 Harness 凭据，只持有本插件的会话 Cookie——所以"下线这台设备"是真的下线：删会话、掐断它的 HTTP 与 WebSocket。
+关键设计：**Harness 的凭据由服务端代持**。插件启动时从 `webserver/entry-url` 的令牌换一次 Harness Cookie 存在内存里，转发时注入、并把 Harness 返回的 `Set-Cookie` 全部丢弃。手机永远拿不到 Harness 凭据，只持有本插件的会话 Cookie——所以"下线这台设备"是真的下线：删会话、掐断它的 HTTP 与 WebSocket。
 
 ## 能力
 
 **入口与会话**
 - 在设置页从本机网卡里挑一个地址（`100.64/10` 标为 Tailscale、私网段标为内网），设端口，点「应用」即生效；换地址是新地址先绑定成功才关旧地址，失败不动现有配置。
 - 拒绝通配地址（`0.0.0.0`/`::`）：那会同时打开所有网卡。允许 `allowFrom` CIDR 白名单，例如只放行 `100.64.0.0/10`。
+- 入口只回答自己的 Host / Origin：默认接受监听地址本身（回环绑定时还包括 `localhost` / `127.0.0.1` / `[::1]`）；反向代理或 MagicDNS 名称可在「对外域名」里显式添加，精确匹配，不做通配。Host 或 Origin 不匹配的请求在登录页之前就返回 403。
 - 永久密码：scrypt(N=16384) 存哈希，至少 8 位；改密码即轮换签名密钥，所有设备重新登录。
 - 一次性邀请码：6 位无歧义码、10 分钟、单次使用，交给临时使用的人；状态文件只存 SHA-256。
 - 设备会话台账：名称、来源地址、登录/活跃时间、登录方式（密码/邀请），可重命名、单台下线、全部下线。会话 180 天滑动续期。
@@ -34,6 +35,11 @@ Harness 本体只有一条认证路径：启动令牌 → 签发的 `dsh-auth-*`
 - HTTP 流式透传：上传（拖文件、附件）、SSE 长响应都不缓冲；WebSocket（`/api/remote.mux`）按原始字节双向管道，实时消息照常到手机。
 - 窄屏样式（iOS 输入框 16px 防缩放、安全区、触摸目标）由 Host 注入，全部包在媒体查询里，桌面布局零影响。
 - 页面回到前台时主动重连：手机息屏后 socket 静默死亡，这是浏览器侧唯一可靠的修复点。
+- 远程页面默认过滤 `@local/dsh-shorekeeper-startup` 主题：不把它的启动影片和背景注入手机页面，也不把它的约 4 MB 注册段从启动 combo 里发给手机；必要时用 `omitClientPlugins` 覆盖。
+
+## 远程页面过滤
+
+`omitClientPlugins` 默认是 `['@local/dsh-shorekeeper-startup', '@deepseek-ai/dsh-client-hmr']`。Shorekeeper 主题的资源全部内嵌在约 2.9 MB 的 `client.js` 里；代理会在 HTML 的 `__DSH_BOOT__` 图里删掉这一行，并在组合脚本里删掉它的注册段，所以手机既不执行也不下载这部分。HMR 客户端必须一起排除：它的 `pluginEvents` baseline 会在启动后重新套用 Host 的完整图，否则主题会被加回来。设为 `[]` 可关闭过滤、恢复原样。
 
 ## 安装与使用
 
@@ -82,12 +88,14 @@ plugin_manager action=install_bundle target=/绝对路径/dsh-remote-control
 | 下线强度 | 撤销即断：会话校验失败 → 登录页；该会话的活跃 HTTP/WebSocket 全部 destroy。改密码/全部下线同时轮换签名密钥。 |
 | 遗忘密码 | 本机桌面（回环直连）随时可进设置页重设，无需找回流程。 |
 | 开放代理风险 | 目标写死为本机 Harness，绝不按请求头路由；拒绝通配绑定。 |
-| 登录端点 | 仅同源 POST；跨站 Origin 直接 403；限速 + 冷却。 |
+| 入口边界 | Host 必须是监听地址或显式配置的「对外域名」，Origin 必须与入口同源；不匹配的请求不会看到登录页，也不会拿到会话 Cookie。这挡的是 DNS rebinding 和跨站 WebSocket。 |
+| 点击劫持 | 登录页与消息页统一返回 `X-Frame-Options: DENY` 和 `Content-Security-Policy: frame-ancestors 'none'`。 |
+| 登录端点 | 仅同源 POST；跨站 Origin / `Sec-Fetch-Site: cross-site` 直接 403；限速 + 冷却。 |
 
 ## 测试与验证
 
 ```bash
-node --test tests/*.test.mjs    # 58 条：逻辑单测 + 真实 socket 的端到端 + 浏览器半静态守卫
+node --test tests/*.test.mjs    # 82 条：逻辑单测 + 真实 socket 的端到端 + 浏览器半静态守卫
 node --check index.js client.js lib/*.js
 ```
 
@@ -118,9 +126,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST \
 ## 开发与发布
 
 ```bash
-npm run check          # 清单一致性 + 54 条测试（等价于 CI）
+npm run check          # 清单一致性 + 82 条测试（等价于 CI）
 git push origin main   # 触发 ci.yml
-git tag -a v2.1.0 -m "…" && git push origin v2.1.0   # 触发 publish.yml → npm
+git tag -a v2.3.0 -m "…" && git push origin v2.3.0   # 触发 publish.yml → npm
 ```
 
 细节（认证方式、可信发布、首次发布注意）见 [docs/publishing.md](docs/publishing.md)。

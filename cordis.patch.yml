@@ -10,10 +10,9 @@
 - insert:
     - id: remote-control
       name: '@blake_john/dsh-remote-control'
-      # The plugin resolves `webServer` and `connection` itself (injected access
-      # first, then the non-throwing `ctx.get` lookup), so this row declares no
-      # inject list: a declared dependency that a profile bundle cannot resolve
-      # would leave the fiber waiting instead of activating.
+      # The plugin declares its service dependencies in index.js `inject`
+      # (webServer, connection, connection.authentication); this row only
+      # carries configuration.
       config:
         # Port the settings page proposes for the entry listener.
         defaultPort: 3080
@@ -31,6 +30,14 @@
         # Narrow-screen stylesheet injected into every served index.
         mobile:
           stylesheet: true
+        # Client packages omitted from pages served through the remote entry.
+        # The Shorekeeper theme ships a multi-megabyte startup film and a
+        # full-screen background; it is a desktop decoration. The HMR client is
+        # omitted too because its graph baseline would restore the theme after
+        # boot. Set [] to serve every client package unchanged.
+        omitClientPlugins:
+          - '@local/dsh-shorekeeper-startup'
+          - '@deepseek-ai/dsh-client-hmr'
         # Ledger and listener configuration. Defaults to
         # $DSH_HOME/remote-control/state.json
         # statePath: '/home/me/.dsh/remote-control/state.json'

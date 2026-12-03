@@ -49,6 +49,8 @@ const required = [
   'README.md',
   'LICENSE',
   'lib/addresses.js',
+  'lib/authority.js',
+  'lib/diagnostics.js',
   'lib/gate.js',
   'lib/listener.js',
   'lib/proxy.js',

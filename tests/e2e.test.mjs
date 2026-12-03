@@ -94,6 +94,32 @@ function createFixture() {
       return
     }
 
+    if (url.pathname === '/themed') {
+      const graph = {
+        rev: 'fixture-rev',
+        entries: [
+          { id: '@deepseek-ai/dsh-client-ui-layout', url: 'plugins/layout?rev=1', rev: '1' },
+          { id: '@local/dsh-shorekeeper-startup', url: 'plugins/shorekeeper?rev=2', rev: '2' },
+        ],
+        batches: [
+          { phase: 'application', url: 'plugins/shorekeeper?rev=2', rev: '2', entries: ['@local/dsh-shorekeeper-startup'] },
+        ],
+      }
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      response.end(`<html><head><script src="plugins/shorekeeper?rev=2"></script><script>globalThis["__DSH_BOOT__"] = ${JSON.stringify(graph)}</script></head><body>themed</body></html>`)
+      return
+    }
+
+    if (url.pathname === '/plugins/') {
+      response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
+      response.end([
+        'window.__ModuleLoader__.load({id:`@local/dsh-shorekeeper-startup`,factory:()=>{}});',
+        'window.__ModuleLoader__.load({id:`@deepseek-ai/dsh-client-ui-layout`,factory:()=>{}});',
+        '',
+      ].join('\n'))
+      return
+    }
+
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     response.end(`<html>harness ${String(request.url)}</html>`)
   })
@@ -287,6 +313,61 @@ async function login(entryUrl, secret) {
   }
 }
 
+/** Send one request while controlling the Host/Origin headers fetch forbids. */
+function rawRequest(url, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url)
+    const request = http.request({
+      hostname: target.hostname,
+      port: target.port,
+      path: `${target.pathname}${target.search}`,
+      method,
+      headers,
+    }, (response) => {
+      let received = ''
+      response.setEncoding('utf8')
+      response.on('data', chunk => { received += chunk })
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: received }))
+    })
+    request.on('error', reject)
+    if (body !== undefined) request.write(body)
+    request.end()
+  })
+}
+
+/** Read the first status line of a WebSocket upgrade attempt. */
+function upgradeStatus(port, headers) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(Number(port), '127.0.0.1')
+    socket.setTimeout(2000, () => {
+      socket.destroy()
+      resolve('timeout')
+    })
+    socket.once('error', reject)
+    socket.once('connect', () => {
+      socket.write([
+        'GET /api/remote.mux HTTP/1.1',
+        `host: 127.0.0.1:${port}`,
+        'connection: Upgrade',
+        'upgrade: websocket',
+        'sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==',
+        'sec-websocket-version: 13',
+        ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+        '',
+        '',
+      ].join('\r\n'))
+    })
+    let received = ''
+    socket.on('data', (chunk) => {
+      received += chunk.toString('utf8')
+      if (received.includes('\r\n')) {
+        socket.destroy()
+        resolve(received.split('\r\n')[0])
+      }
+    })
+  })
+}
+
 /** A recordable `ServerResponse` for direct handler calls. */
 function fakeResponse() {
   const out = { status: 0, headers: {}, body: '' }
@@ -381,6 +462,47 @@ describe('entry listener end to end', () => {
     const body = await response.text()
     assert.match(body, /name="secret"/u)
     assert.match(response.headers.get('cache-control'), /no-store/u)
+    assert.equal(response.headers.get('x-frame-options'), 'DENY')
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/u)
+  })
+
+  it('treats a malformed session cookie as signed out', async () => {
+    const response = await fetch(entryUrl, {
+      headers: { cookie: `${SESSION_COOKIE}=%E0%A4%A` },
+    })
+    assert.equal(response.status, 200)
+    assert.match(await response.text(), /name="secret"/u)
+  })
+
+  it('refuses a foreign Host before the gate can answer', async () => {
+    const port = new URL(entryUrl).port
+    const foreign = await rawRequest(entryUrl, { headers: { host: 'evil.example:3080' } })
+    assert.equal(foreign.status, 403)
+    assert.doesNotMatch(foreign.body, /name="secret"/u, 'a foreign Host must not receive the login page')
+
+    const wrongPort = await rawRequest(entryUrl, { headers: { host: `127.0.0.1:${Number(port) + 1}` } })
+    assert.equal(wrongPort.status, 403)
+
+    const list = await rawRequest(entryUrl, { headers: { host: 'a,b' } })
+    assert.equal(list.status, 403)
+
+    const allowed = await rawRequest(entryUrl, { headers: { host: `127.0.0.1:${port}` } })
+    assert.equal(allowed.status, 200)
+  })
+
+  it('refuses a foreign Origin on the login POST', async () => {
+    const port = new URL(entryUrl).port
+    const form = new URLSearchParams({ secret: PASSWORD }).toString()
+    const post = (origin, extra = {}) => rawRequest(`${entryUrl}__rc/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...origin === undefined ? {} : { origin }, ...extra },
+      body: form,
+    })
+
+    assert.equal((await post('http://evil.example:3080')).status, 403)
+    assert.equal((await post('null')).status, 403)
+    assert.equal((await post(undefined, { 'sec-fetch-site': 'cross-site' })).status, 403)
+    assert.equal((await post(`http://127.0.0.1:${port}`)).status, 302)
   })
 
   it('refuses a wrong password and accepts the right one', async () => {
@@ -408,6 +530,34 @@ describe('entry listener end to end', () => {
     assert.match(String(seen.headers.host), /^127\.0\.0\.1:\d+$/u, 'the Host is the upstream authority')
     assert.match(String(seen.headers.cookie), /dsh-auth-fixture=ok/u)
     assert.doesNotMatch(String(seen.headers.cookie), /dsh-rc-session/u, 'the session cookie stays at the entry')
+  })
+
+  it('filters the configured client package from a proxied page', async () => {
+    const before = fixture.requests.length
+    const response = await fetch(`${entryUrl}themed`, {
+      headers: { cookie: sessionCookie, accept: 'text/html' },
+    })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-length'), null, 'the rewritten body has no stale length')
+    const body = await response.text()
+    assert.match(body, /@deepseek-ai\/dsh-client-ui-layout/u)
+    assert.doesNotMatch(body, /@local\/dsh-shorekeeper-startup/u)
+    assert.doesNotMatch(body, /plugins\/shorekeeper/u)
+
+    const seen = fixture.requests.at(before) ?? fixture.requests.at(-1)
+    assert.equal(seen.headers['accept-encoding'], 'identity', 'the document is fetched uncompressed')
+  })
+
+  it('removes the configured client package from a proxied combo script', async () => {
+    const response = await fetch(
+      `${entryUrl}plugins/??@local/dsh-shorekeeper-startup/client.js&rev=2`,
+      { headers: { cookie: sessionCookie } },
+    )
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-length'), null, 'the shortened combo has no stale length')
+    const body = await response.text()
+    assert.match(body, /@deepseek-ai\/dsh-client-ui-layout/u)
+    assert.doesNotMatch(body, /@local\/dsh-shorekeeper-startup/u)
   })
 
   it('streams a large upload through without buffering it away', async () => {
@@ -493,6 +643,33 @@ describe('entry listener end to end', () => {
     await new Promise(resolve => setTimeout(resolve, 200))
     assert.match(received, /401/u)
     socket.destroy()
+  })
+
+  it('refuses an upgrade with a foreign Origin', async () => {
+    const { port } = new URL(entryUrl)
+    const status = await upgradeStatus(port, {
+      origin: 'http://evil.example:3080',
+      cookie: sessionCookie,
+    })
+    assert.match(status, /403/u)
+  })
+
+  it('refuses a cross-site upgrade even when Origin is absent', async () => {
+    const { port } = new URL(entryUrl)
+    const status = await upgradeStatus(port, {
+      'sec-fetch-site': 'cross-site',
+      cookie: sessionCookie,
+    })
+    assert.match(status, /403/u)
+  })
+
+  it('accepts an upgrade with the matching Origin', async () => {
+    const { port } = new URL(entryUrl)
+    const status = await upgradeStatus(port, {
+      origin: `http://127.0.0.1:${port}`,
+      cookie: sessionCookie,
+    })
+    assert.match(status, /101/u)
   })
 
   it('applies the source allow list', async () => {
@@ -623,6 +800,41 @@ describe('entry listener end to end', () => {
     assert.equal(result.error.code, 'remote-control/invalid-allow-from')
   })
 
+  it('accepts only configured public host names', async () => {
+    const invalid = await api.rpc('listener/apply', {
+      enabled: true,
+      host: '127.0.0.1',
+      port: 0,
+      publicHosts: ['bad/host'],
+    })
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.error.code, 'remote-control/invalid-public-host')
+
+    const applied = await api.rpc('listener/apply', {
+      enabled: true,
+      host: '127.0.0.1',
+      port: 0,
+      publicHosts: ['phone.example'],
+    })
+    assert.equal(applied.ok, true, JSON.stringify(applied))
+    assert.deepEqual(applied.value.listener.publicHosts, ['phone.example'])
+    entryUrl = applied.value.listener.url
+
+    const port = new URL(entryUrl).port
+    const accepted = await rawRequest(entryUrl, { headers: { host: `phone.example:${port}` } })
+    assert.equal(accepted.status, 200)
+    const rejected = await rawRequest(entryUrl, { headers: { host: `other.example:${port}` } })
+    assert.equal(rejected.status, 403)
+
+    const reset = await api.rpc('listener/apply', {
+      enabled: true,
+      host: '127.0.0.1',
+      port: 0,
+      publicHosts: [],
+    })
+    entryUrl = reset.value.listener.url
+  })
+
   it('keeps the entry off after disabling it', async () => {
     const before = entryUrl
     const disabled = await api.rpc('listener/apply', { enabled: false })
@@ -667,6 +879,43 @@ describe('entry listener end to end', () => {
     route.handler(fakeRequest({ url: '/remoteControl/status', headers, body: envelope('ping') }), mismatch)
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.equal(mismatch.out.status, 400)
+  })
+
+  it('authenticates the client error collector', async () => {
+    const route = routes.get('/__rc/client-errors')
+    assert.ok(route !== undefined, 'the collector must be registered on webServer')
+    assert.equal(route.auth, 'anonymous')
+
+    // `connection.admit()` returns `{ rejection }` for this request, which is
+    // still a defined object. Only an admission with a peer may be trusted.
+    const denied = fakeResponse()
+    route.handler(fakeRequest({
+      url: '/__rc/client-errors',
+      headers: { 'content-type': 'application/json' },
+      body: '[{"message":"unauthenticated"}]',
+    }), denied)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(denied.out.status, 401, 'an unauthenticated report must not be stored')
+
+    // A direct loopback request carries the Harness credential.
+    const viaCarrier = fakeResponse()
+    route.handler(fakeRequest({
+      url: '/__rc/client-errors',
+      headers: { 'content-type': 'application/json', cookie: 'dsh-auth-fixture=ok' },
+      body: '[{"message":"carrier"}]',
+    }), viaCarrier)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(viaCarrier.out.status, 204)
+
+    // A proxied page request carries the entry session instead.
+    const viaEntry = fakeResponse()
+    route.handler(fakeRequest({
+      url: '/__rc/client-errors',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: '[{"message":"entry"}]',
+    }), viaEntry)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(viaEntry.out.status, 204)
   })
 
   it('reports credential state and the upstream authority', async () => {

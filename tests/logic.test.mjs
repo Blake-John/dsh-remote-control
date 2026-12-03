@@ -27,7 +27,7 @@ import { Gate, safeNext } from '../lib/gate.js'
 import { Diagnostics } from '../lib/diagnostics.js'
 import { describeAgent, readCookie, SESSION_COOKIE, State } from '../lib/state.js'
 import { buildUpgradeRequest } from '../lib/tunnel.js'
-import { rewriteRequestHeaders, rewriteResponseHeaders } from '../lib/proxy.js'
+import { filterBootGraph, filterComboScript, rewriteRequestHeaders, rewriteResponseHeaders } from '../lib/proxy.js'
 
 /** Run one block against a throwaway state file. */
 function withState(run, options = {}) {
@@ -50,6 +50,10 @@ describe('normalizeConfig', () => {
     assert.equal(config.invite.ttlMinutes, 10)
     assert.equal(config.invite.length, 6)
     assert.equal(config.mobile.stylesheet, true)
+    assert.deepEqual(config.omitClientPlugins, [
+      '@local/dsh-shorekeeper-startup',
+      '@deepseek-ai/dsh-client-hmr',
+    ])
 
     const clamped = normalizeConfig({ sessionDays: 99_999, defaultPort: -1, invite: { ttlMinutes: 0, length: 99 } })
     assert.equal(clamped.sessionDays, 3650)
@@ -62,6 +66,7 @@ describe('normalizeConfig', () => {
     const config = normalizeConfig({ locale: 'en', mobile: { stylesheet: false } })
     assert.equal(config.locale, 'en')
     assert.equal(config.mobile.stylesheet, false)
+    assert.deepEqual(normalizeConfig({ omitClientPlugins: [] }).omitClientPlugins, [])
   })
 })
 
@@ -214,6 +219,18 @@ describe('State: sessions', () => {
     assert.equal(await reopened.verifyPassword('password-one'), true)
     assert.equal(reopened.verifySession(cookie)?.address, '100.0.0.9')
   }))
+
+  it('persists the listener public host names', async () => withState(async (state, _tick, dir) => {
+    state.setListener({
+      enabled: false,
+      host: '127.0.0.1',
+      port: 3080,
+      allowFrom: [],
+      publicHosts: ['phone.example.ts.net'],
+    })
+    const reopened = new State(join(dir, 'state.json'), { now: state.now })
+    assert.deepEqual(reopened.listener.publicHosts, ['phone.example.ts.net'])
+  }))
 })
 
 describe('State: invites', () => {
@@ -245,6 +262,8 @@ describe('State: invites', () => {
 describe('request helpers', () => {
   it('reads one cookie out of a header', () => {
     assert.equal(readCookie(`a=1; ${SESSION_COOKIE}=abc.def; b=2`, SESSION_COOKIE), 'abc.def')
+    assert.equal(readCookie(`${SESSION_COOKIE}=a%2Fb`, SESSION_COOKIE), 'a/b')
+    assert.equal(readCookie(`${SESSION_COOKIE}=%E0%A4%A`, SESSION_COOKIE), undefined)
     assert.equal(readCookie('a=1', SESSION_COOKIE), undefined)
     assert.equal(readCookie(undefined, SESSION_COOKIE), undefined)
   })
@@ -360,6 +379,85 @@ describe('proxy header rewriting', () => {
     assert.match(raw, /sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n/u)
     assert.doesNotMatch(raw, /dsh-rc-session/u)
     assert.match(raw, /connection: Upgrade\r\nupgrade: websocket\r\n\r\n$/u)
+  })
+
+  it('asks for an identity document so the boot graph can be rewritten', () => {
+    const headers = rewriteRequestHeaders({
+      host: '100.101.102.103:3080',
+      accept: 'text/html,application/xhtml+xml',
+      'accept-encoding': 'gzip, br',
+    }, target, 'dsh-auth-abc=secret')
+    assert.equal(headers['accept-encoding'], 'identity')
+  })
+
+  it('asks for identity combo scripts so a package can be removed from the batch', () => {
+    const headers = rewriteRequestHeaders({
+      host: '100.101.102.103:3080',
+      'accept-encoding': 'gzip, br',
+    }, target, 'dsh-auth-abc=secret', '/plugins/??a/client.js,b/client.js&rev=1')
+    assert.equal(headers['accept-encoding'], 'identity')
+  })
+})
+
+describe('boot graph filter', () => {
+  const omitted = '@local/dsh-shorekeeper-startup'
+  const graph = {
+    rev: 'graph-rev',
+    entries: [
+      { id: '@deepseek-ai/dsh-client-ui-layout', url: 'plugins/a?rev=1', rev: '1' },
+      { id: omitted, url: 'plugins/b?rev=2', rev: '2', inject: ['@deepseek-ai/dsh-client-ui-layout'] },
+      { id: '@blake_john/dsh-remote-control', url: 'plugins/c?rev=3', rev: '3', inject: [omitted] },
+    ],
+    batches: [
+      { phase: 'application', url: 'plugins/a,b,c?rev=9', rev: '9', entries: ['@deepseek-ai/dsh-client-ui-layout', omitted, '@blake_john/dsh-remote-control'] },
+      { phase: 'application', url: 'plugins/b?rev=2', rev: '2', entries: [omitted] },
+    ],
+  }
+  const html = `<html><head><script src="plugins/b?rev=2"></script><script>globalThis["__DSH_BOOT__"] = ${JSON.stringify(graph)}</script></head><body>app</body></html>`
+
+  it('drops an omitted package from entries, batches and dependency edges', () => {
+    const out = filterBootGraph(html, [omitted])
+    const match = /<script>globalThis\["__DSH_BOOT__"\] = (\{.*?\})<\/script>/u.exec(out)
+    assert.notEqual(match, null)
+    const parsed = JSON.parse(match[1])
+    assert.deepEqual(parsed.entries.map(entry => entry.id), [
+      '@deepseek-ai/dsh-client-ui-layout',
+      '@blake_john/dsh-remote-control',
+    ])
+    assert.deepEqual(parsed.entries[1].inject, [])
+    assert.deepEqual(parsed.batches.map(batch => batch.entries), [
+      ['@deepseek-ai/dsh-client-ui-layout', '@blake_john/dsh-remote-control'],
+    ])
+    assert.doesNotMatch(out, /<script src="plugins\/b\?rev=2"><\/script>/u)
+  })
+
+  it('leaves a document without the package untouched', () => {
+    assert.equal(filterBootGraph('<html>plain</html>', [omitted]), '<html>plain</html>')
+    assert.equal(filterBootGraph(html, ['@local/another-theme']), html)
+  })
+
+  it('ignores a malformed boot graph', () => {
+    const broken = '<script>globalThis["__DSH_BOOT__"] = {not json}</script>'
+    assert.equal(filterBootGraph(broken, [omitted]), broken)
+  })
+})
+
+describe('client combo filter', () => {
+  const omitted = '@local/dsh-shorekeeper-startup'
+  const layout = 'window.__ModuleLoader__.load({id:`@deepseek-ai/dsh-client-ui-layout`,factory:()=>{}});\n'
+  const theme = "window.__ModuleLoader__.load({\r\n  id: '@local/dsh-shorekeeper-startup',\r\n  factory(require) { return {} }\r\n});\n"
+  const mermaid = 'window.__ModuleLoader__.load({ id: "dsh-mermaid", factory: () => {} });\n'
+
+  it('drops only the omitted registration from a concatenated combo', () => {
+    const out = filterComboScript(`${layout}${theme}${mermaid}`, [omitted])
+    assert.match(out, /dsh-client-ui-layout/u)
+    assert.match(out, /dsh-mermaid/u)
+    assert.doesNotMatch(out, /id: '@local\/dsh-shorekeeper-startup'/u)
+  })
+
+  it('keeps a combo that does not contain the package', () => {
+    const source = `${layout}${mermaid}`
+    assert.equal(filterComboScript(source, [omitted]), source)
   })
 })
 
