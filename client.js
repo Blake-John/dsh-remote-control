@@ -92,6 +92,7 @@ window.__ModuleLoader__.load({
       no: '否',
       copy: '复制',
       copied: '已复制',
+      copyFailed: '复制失败，请长按选择',
       open: '打开',
       crashed: '这个面板渲染失败',
       crashedHint: '刷新页面可重试；若持续出现，请把浏览器控制台的报错贴出来。',
@@ -175,6 +176,7 @@ window.__ModuleLoader__.load({
       no: 'no',
       copy: 'Copy',
       copied: 'Copied',
+      copyFailed: 'Copy failed; select it manually',
       open: 'Open',
       crashed: 'This panel failed to render',
       crashedHint: 'Reload the page to retry; paste the browser console error if it keeps happening.',
@@ -302,21 +304,57 @@ window.__ModuleLoader__.load({
       return t('kindLinkLocal')
     }
 
-    /** One copy button that reports success inline. */
+    /** Copy through the async API, then fall back to a hidden textarea. */
+    function copyWithTextarea(value) {
+      try {
+        const area = document.createElement('textarea')
+        area.value = value
+        area.setAttribute('readonly', '')
+        area.style.position = 'fixed'
+        area.style.top = '-9999px'
+        area.style.left = '-9999px'
+        document.body.appendChild(area)
+        area.select()
+        area.setSelectionRange(0, area.value.length)
+        const copied = typeof document.execCommand === 'function' && document.execCommand('copy')
+        area.remove()
+        return copied
+      } catch {
+        return false
+      }
+    }
+
+    /** Resolve true when the value reached the clipboard. */
+    function writeClipboard(value) {
+      const clipboard = navigator.clipboard
+      if (clipboard !== undefined && typeof clipboard.writeText === 'function') {
+        try {
+          return Promise.resolve(clipboard.writeText(value)).then(() => true, () => copyWithTextarea(value))
+        } catch {
+          return Promise.resolve(copyWithTextarea(value))
+        }
+      }
+      return Promise.resolve(copyWithTextarea(value))
+    }
+
+    /** One copy button that reports success or failure inline. */
     function CopyButton({ t, value }) {
-      const [copied, setCopied] = React.useState(false)
+      const [state, setState] = React.useState('idle')
+      const timer = React.useRef(undefined)
+      React.useEffect(() => () => {
+        if (timer.current !== undefined) clearTimeout(timer.current)
+      }, [])
       return h('button', {
         type: 'button',
         style: S.button,
-        onClick: () => {
-          const clipboard = navigator.clipboard
-          if (clipboard === undefined) return
-          clipboard.writeText(value).then(() => {
-            setCopied(true)
-            setTimeout(() => setCopied(false), 1200)
-          }).catch(() => {})
+        'aria-live': 'polite',
+        onClick: async () => {
+          const copied = await writeClipboard(value)
+          setState(copied ? 'copied' : 'failed')
+          if (timer.current !== undefined) clearTimeout(timer.current)
+          timer.current = setTimeout(() => setState('idle'), 1600)
         },
-      }, copied ? t('copied') : t('copy'))
+      }, state === 'copied' ? t('copied') : state === 'failed' ? t('copyFailed') : t('copy'))
     }
 
     /** The Remote Control settings page. */

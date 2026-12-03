@@ -4,14 +4,14 @@
 
 | 工作流 | 触发 | 做什么 |
 |---|---|---|
-| `ci.yml` | push 到 `main`、PR、手动 | Node 22/24 矩阵：清单一致性 → 语法检查 → 82 条测试 |
+| `ci.yml` | push 到 `main`、PR、手动 | Node 22/24 矩阵：清单一致性 → 语法检查 → 83 条测试 |
 | `publish.yml` | 推 `v*` 标签、手动 | 标签与版本一致 → 可发布性 → 测试 → 发布到 npm（已存在则跳过） |
 
 ## 发布流程
 
 ```bash
 npm run check                 # 本地等价于 CI：清单 + 测试
-git tag -a v2.3.0 -m "…"      # 标签必须是 v + package.json 的版本
+git tag -a v2.3.1 -m "…"      # 标签必须是 v + package.json 的版本
 git push origin main --tags   # 推送标签即触发发布
 ```
 
@@ -45,7 +45,7 @@ npm login --registry=https://registry.npmjs.org
 npm publish --access public
 ```
 
-`prepublishOnly` 会先跑 `npm run check`（清单 + 82 条测试），失败不会上传。若本机 npm 缓存目录不可写，加 `--cache=/tmp/npm-cache`。本地发布不带 `--provenance`，需要 provenance 时仍应走上面的标签/工作流路径。
+`prepublishOnly` 会先跑 `npm run check`（清单 + 83 条测试），失败不会上传。若本机 npm 缓存目录不可写，加 `--cache=/tmp/npm-cache`。本地发布不带 `--provenance`，需要 provenance 时仍应走上面的标签/工作流路径。
 
 ## 发布前必须成立的三件事
 

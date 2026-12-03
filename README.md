@@ -95,7 +95,7 @@ plugin_manager action=install_bundle target=/绝对路径/dsh-remote-control
 ## 测试与验证
 
 ```bash
-node --test tests/*.test.mjs    # 82 条：逻辑单测 + 真实 socket 的端到端 + 浏览器半静态守卫
+node --test tests/*.test.mjs    # 83 条：逻辑单测 + 真实 socket 的端到端 + 浏览器半静态守卫
 node --check index.js client.js lib/*.js
 ```
 
@@ -126,9 +126,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST \
 ## 开发与发布
 
 ```bash
-npm run check          # 清单一致性 + 82 条测试（等价于 CI）
+npm run check          # 清单一致性 + 83 条测试（等价于 CI）
 git push origin main   # 触发 ci.yml
-git tag -a v2.3.0 -m "…" && git push origin v2.3.0   # 触发 publish.yml → npm
+git tag -a v2.3.1 -m "…" && git push origin v2.3.1   # 触发 publish.yml → npm
 ```
 
 细节（认证方式、可信发布、首次发布注意）见 [docs/publishing.md](docs/publishing.md)。

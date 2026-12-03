@@ -306,10 +306,12 @@ async function login(entryUrl, secret) {
   })
   const cookies = response.headers.getSetCookie?.() ?? []
   const pair = cookies.find(line => line.startsWith(`${SESSION_COOKIE}=`))
+  const body = await response.text()
   return {
     status: response.status,
     location: response.headers.get('location'),
     cookie: pair === undefined ? undefined : pair.split(';')[0],
+    body,
   }
 }
 
@@ -461,6 +463,9 @@ describe('entry listener end to end', () => {
     assert.match(response.headers.get('content-type'), /text\/html/u)
     const body = await response.text()
     assert.match(body, /name="secret"/u)
+    assert.match(body, /<html lang="zh-CN">/u)
+    assert.match(body, /密码 \/ 邀请码/u)
+    assert.match(body, />登录</u)
     assert.match(response.headers.get('cache-control'), /no-store/u)
     assert.equal(response.headers.get('x-frame-options'), 'DENY')
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/u)
@@ -509,6 +514,7 @@ describe('entry listener end to end', () => {
     const wrong = await login(entryUrl, 'not-the-password')
     assert.equal(wrong.status, 401)
     assert.equal(wrong.cookie, undefined)
+    assert.match(wrong.body, /密码或邀请码不正确/u)
 
     const right = await login(entryUrl, PASSWORD)
     assert.equal(right.status, 302)

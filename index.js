@@ -74,14 +74,26 @@ const DEFAULT_OMIT_CLIENT_PLUGINS = [
 /** Gate copy, chosen by config. */
 const GATE_COPY = {
   zh: {
+    lang: 'zh-CN',
     title: '远程访问 Harness',
-    label: '密码',
+    label: '密码 / 邀请码',
+    button: '登录',
     note: '输入在 Harness「设置 → 远程控制」里设定的永久密码；一次性邀请码同样可用。',
+    crossSite: '跨站登录已被拒绝。',
+    unreadable: '请求内容无法读取，请重试。',
+    tooMany: '尝试次数过多，请 {seconds} 秒后再试。',
+    wrong: '密码或邀请码不正确。',
   },
   en: {
+    lang: 'en',
     title: 'Remote Harness access',
-    label: 'Password',
+    label: 'Password / invite code',
+    button: 'Sign in',
     note: 'Enter the permanent password set under Settings → Remote Control. A one-time invite code works too.',
+    crossSite: 'Cross-site sign-in is not allowed.',
+    unreadable: 'That request was not readable.',
+    tooMany: 'Too many attempts. Try again in {seconds}s.',
+    wrong: 'That password or invite code did not work.',
   },
 }
 

@@ -66,4 +66,12 @@ describe('client bundle integrity', () => {
       assert.ok(occurrences >= 2, `locale key "${key}" must exist in both dictionaries (found ${occurrences})`)
     }
   })
+
+  it('falls back to a textarea when the async clipboard is unavailable', () => {
+    // `navigator.clipboard` is undefined on the plain-HTTP LAN origin the phone
+    // uses, so the Copy button must not silently do nothing there.
+    assert.match(source, /function copyWithTextarea\(value\)/u)
+    assert.match(source, /document\.execCommand\('copy'\)/u)
+    assert.match(source, /copyFailed:/u)
+  })
 })

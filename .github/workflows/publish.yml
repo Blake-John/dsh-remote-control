@@ -1,6 +1,6 @@
 name: publish
 
-# 触发方式：推 v* 标签（例如 git push origin v2.3.0），或手动运行。
+# 触发方式：推 v* 标签（例如 git push origin v2.3.1），或手动运行。
 # 标签必须与 package.json 的版本一致，否则第一步就失败。
 on:
   push:
