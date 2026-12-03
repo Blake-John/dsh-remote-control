@@ -17,7 +17,7 @@ git push origin main --tags   # 推送标签即触发发布
 
 版本不一致会在第一步就失败（`check-manifest --tag`），不会带着错版本发出去。
 
-也可以在 Actions 页面手动运行 `publish`：从 `main` 触发时会要求 `v<package.json version>` 标签存在且指向当前 `HEAD`，否则直接报错；从标签触发时强制标签与版本一致。所有发布共用 `publish` 并发组，标签推送和手动重跑不会同时抢同一个版本。
+也可以在 Actions 页面手动运行 `publish`：从 `main` 触发时会要求 `v<package.json version>` 标签存在、标签里的版本与 `package.json` 一致，且标签是当前分支的祖先（发布后再补文档/CI 提交仍可重跑）；从标签触发时强制标签与版本一致。所有发布共用 `publish` 并发组，标签推送和手动重跑不会同时抢同一个版本。
 
 ## 认证：两种路径，二选一
 

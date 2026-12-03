@@ -45,18 +45,24 @@ jobs:
 
       - name: 标签与版本一致
         # 标签推送必须与 package.json 完全一致；手动 dispatch 可能从 main
-        # 触发，此时没有标签可对，只校验清单本身。
+        # 触发，此时要求标签存在、版本一致，且是当前分支的祖先。
         run: |
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             node scripts/check-manifest.mjs --tag "$GITHUB_REF_NAME"
           else
             expected="v$(node -p "require('./package.json').version")"
+            version="$(node -p "require('./package.json').version")"
             if ! git rev-parse -q --verify "refs/tags/$expected" >/dev/null; then
               echo "::error::tag $expected does not exist; push the tag first"
               exit 1
             fi
-            if [ "$(git rev-list -n 1 "$expected")" != "$(git rev-parse HEAD)" ]; then
-              echo "::error::tag $expected does not point at HEAD; check out the release commit"
+            tag_version="$(git show "$expected:package.json" | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")"
+            if [ "$tag_version" != "$version" ]; then
+              echo "::error::tag $expected carries version $tag_version, package.json is $version"
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$expected" HEAD; then
+              echo "::error::tag $expected is not an ancestor of HEAD; publish from the release branch"
               exit 1
             fi
             node scripts/check-manifest.mjs
